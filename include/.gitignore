@@ -1,0 +1,3 @@
+# Local credentials, never commit. Kept here because PlatformIO
+# rewrites the top-level .gitignore on project re-init.
+secrets.h
