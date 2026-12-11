@@ -16,6 +16,7 @@
 #include "usb_cypress.h"
 #include "riello.h"
 #include "nut_server.h"
+#include "web_update.h"
 
 static const char *HOSTNAME = "riello-ups";
 static const char *NUT_UPS_NAME = "riello";
@@ -130,6 +131,7 @@ static void setupNetwork()
     ArduinoOTA.onError([](ota_error_t e) { Serial.printf("[OTA] error %u\n", e); });
 
     nutsrv::begin(NUT_UPS_NAME, UPS_MODEL, UPS_DESC, &g_info, &g_status);
+    webupd::begin(OTA_PASSWORD);
 }
 
 static void handleNetwork()
@@ -153,6 +155,7 @@ static void handleNetwork()
     {
         ArduinoOTA.handle();
         nutsrv::handle();
+        webupd::handle();
     }
 }
 

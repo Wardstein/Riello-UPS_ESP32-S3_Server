@@ -289,7 +289,7 @@ namespace cyp
             return;
         }
         s_inActive = true;
-        s_attachCount++;
+        s_attachCount = s_attachCount + 1;
         Serial.println("[USB] device ready");
     }
 
@@ -324,10 +324,39 @@ namespace cyp
         }
     }
 
+    // A device that finished enumeration before our client registered never
+    // produces a NEW_DEV event for us, so also pick up devices already present.
+    static void openPresentDevices()
+    {
+        uint8_t addrs[8];
+        int n = 0;
+        if (usb_host_device_addr_list_fill(sizeof(addrs), addrs, &n) != ESP_OK)
+            return;
+        for (int k = 0; k < n && !s_dev; k++)
+        {
+            Serial.printf("[USB] found already-attached device addr=%d\n", addrs[k]);
+            openDevice(addrs[k]);
+        }
+    }
+
     static void usbClientTask(void *)
     {
+        openPresentDevices();
+        uint32_t lastScan = millis();
         while (true)
-            usb_host_client_handle_events(s_client, portMAX_DELAY);
+        {
+            usb_host_client_handle_events(s_client, pdMS_TO_TICKS(500));
+            if (s_dev)
+                continue;
+            // Safety net: periodically re-check while no device is open.
+            if (millis() - lastScan > 2000)
+            {
+                lastScan = millis();
+                usb_host_lib_info_t info;
+                if (usb_host_lib_info(&info) == ESP_OK && info.num_devices > 0)
+                    openPresentDevices();
+            }
+        }
     }
 
     // ------------------------------------------------------------------
