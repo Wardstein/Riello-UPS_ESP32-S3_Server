@@ -42,6 +42,9 @@ namespace riello
         float battVoltLow = 10.4f, battVoltHigh = 13.0f;
     };
 
+    // CHRG is kept until the charging bit has been off this long (float flicker).
+    static const uint32_t CHRG_OFF_HOLD_MS = 30000;
+
     struct Status
     {
         bool valid = false;
@@ -59,6 +62,8 @@ namespace riello
         int temperature = -1;    // degC, -1 = unknown
         bool ol = false, ob = false, lb = false, off = false, bypass = false;
         bool over = false, trim = false, boost = false, rb = false, chrg = false;
+        bool chrgSeen = false;       // raw charging bit seen at least once
+        uint32_t chrgLastSeenMs = 0; // last poll with the raw charging bit on
         String nutStatus() const; // e.g. "OL CHRG"
     };
 

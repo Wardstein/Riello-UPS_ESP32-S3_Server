@@ -2,13 +2,17 @@
 #include "usb_cypress.h"
 #include <WiFi.h>
 #include <vector>
+#include <errno.h>
+#include <lwip/sockets.h>
 
 namespace nutsrv
 {
     static const uint16_t PORT = 3493;
-    static const int MAX_CLIENTS = 4;
+
+    static bool sockAlive(WiFiClient &s);
+    static const int MAX_CLIENTS = 8;
     static const size_t MAX_LINE = 256;
-    static const uint32_t IDLE_TIMEOUT_MS = 300000; // drop silent clients after 5 min
+    static const uint32_t IDLE_TIMEOUT_MS = 120000; // drop silent clients after 2 min
 
     struct Client
     {
@@ -26,6 +30,7 @@ namespace nutsrv
     static const riello::Info *s_info = nullptr;
     static const riello::Status *s_status = nullptr;
     static int s_numLogins = 0;
+    static uint32_t s_rejected = 0; // connections refused because all slots were busy
 
     struct Var
     {
@@ -65,6 +70,25 @@ namespace nutsrv
         str("ups.model", model);
         str("ups.firmware", trim(i.version));
         str("ups.status", s.nutStatus());
+
+        // Diagnostics of the ESP32 bridge itself
+        num("device.uptime", String(millis() / 1000));
+        num("driver.debug.reset_reason", String((int)esp_reset_reason()));
+        num("driver.debug.wifi_rssi", String(WiFi.RSSI()));
+        num("driver.debug.free_heap", String(ESP.getFreeHeap()));
+        char raw[16];
+        snprintf(raw, sizeof(raw), "%02X %02X %02X %02X %02X", s.statusCode[0], s.statusCode[1],
+                 s.statusCode[2], s.statusCode[3], s.statusCode[4]);
+        str("driver.debug.status_raw", raw);
+        num("driver.debug.chrg_last_seen_s",
+            s.chrgSeen ? String((millis() - s.chrgLastSeenMs) / 1000) : String(-1));
+        num("driver.debug.data_age_s", String((millis() - s.timestampMs) / 1000));
+        int active = 0;
+        for (auto &o : s_clients)
+            if (sockAlive(o.sock))
+                active++;
+        num("driver.debug.nut_clients", String(active));
+        num("driver.debug.nut_rejected", String(s_rejected));
 
         num("input.voltage", String(s.inputVoltage, 0));
         num("input.frequency", String(s.inputFreq, 1));
@@ -242,7 +266,15 @@ namespace nutsrv
                     send(c, "VAR " + s_upsName + " " + v.name + " " + quote(v.value));
                 send(c, "END LIST VAR " + s_upsName);
             }
-            else if (sub == "CMD" || sub == "RW" || sub == "CLIENT")
+            else if (sub == "CLIENT")
+            {
+                send(c, "BEGIN LIST CLIENT " + s_upsName);
+                for (auto &o : s_clients)
+                    if (sockAlive(o.sock))
+                        send(c, "CLIENT " + s_upsName + " " + o.sock.remoteIP().toString());
+                send(c, "END LIST CLIENT " + s_upsName);
+            }
+            else if (sub == "CMD" || sub == "RW")
                 emptyList(c, sub + " " + s_upsName);
             else if ((sub == "ENUM" || sub == "RANGE") && t.size() >= 4)
                 emptyList(c, sub + " " + s_upsName + " " + t[3]);
@@ -304,6 +336,24 @@ namespace nutsrv
             send(c, "ERR UNKNOWN-COMMAND");
     }
 
+    // WiFiClient::connected() in Arduino core 2.0.x probes with a zero-length
+    // recv() and then reads a stale errno, so a fresh connection can be
+    // reported as dead and never served. Probe the socket ourselves instead.
+    static bool sockAlive(WiFiClient &s)
+    {
+        int fd = s.fd();
+        if (fd < 0)
+            return false;
+        uint8_t b;
+        errno = 0;
+        int r = recv(fd, &b, 1, MSG_PEEK | MSG_DONTWAIT);
+        if (r > 0)
+            return true; // data waiting
+        if (r == 0)
+            return false; // orderly close by the peer
+        return errno == EWOULDBLOCK || errno == EAGAIN; // idle but open
+    }
+
     static void dropClient(Client &c)
     {
         if (c.loggedIn && s_numLogins > 0)
@@ -334,7 +384,7 @@ namespace nutsrv
             bool placed = false;
             for (auto &c : s_clients)
             {
-                if (!c.sock.connected())
+                if (!sockAlive(c.sock))
                 {
                     dropClient(c);
                     c.sock = incoming;
@@ -346,6 +396,9 @@ namespace nutsrv
             }
             if (!placed)
             {
+                s_rejected++;
+                Serial.printf("[NUT] rejecting %s: all %d client slots busy\n",
+                              incoming.remoteIP().toString().c_str(), MAX_CLIENTS);
                 incoming.print("ERR MAX-CLIENTS\n");
                 incoming.stop();
             }
@@ -354,10 +407,10 @@ namespace nutsrv
         // Service clients
         for (auto &c : s_clients)
         {
-            if (!c.sock.connected())
+            if (!sockAlive(c.sock))
             {
-                if (c.loggedIn || c.line.length())
-                    dropClient(c);
+                if (c.sock.fd() >= 0 || c.loggedIn || c.line.length())
+                    dropClient(c); // release the socket of a closed client
                 continue;
             }
             while (c.sock.available())
@@ -370,13 +423,13 @@ namespace nutsrv
                 {
                     process(c, c.line);
                     c.line = "";
-                    if (!c.sock.connected())
+                    if (!sockAlive(c.sock))
                         break;
                 }
                 else if (c.line.length() < MAX_LINE)
                     c.line += ch;
             }
-            if (c.sock.connected() && millis() - c.lastActivity > IDLE_TIMEOUT_MS)
+            if (sockAlive(c.sock) && millis() - c.lastActivity > IDLE_TIMEOUT_MS)
             {
                 Serial.println("[NUT] dropping idle client");
                 dropClient(c);

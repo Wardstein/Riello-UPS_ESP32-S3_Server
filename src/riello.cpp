@@ -295,7 +295,17 @@ namespace riello
         st.rb = testBit(sc, 16 + 0);
         // NUT uses byte 2 bit 2; the USC6 sets byte 2 bit 1 while charging
         // (steady '2' after a discharge, flickers at float, '0' on battery).
-        st.chrg = !st.ob && (testBit(sc, 16 + 2) || testBit(sc, 16 + 1));
+        // At float charge the bit is on ~90 % of polls with single-poll
+        // dropouts, so CHRG is cleared only after the bit has been off for
+        // CHRG_OFF_HOLD_MS in a row. On battery it is cleared immediately.
+        bool chrgNow = testBit(sc, 16 + 2) || testBit(sc, 16 + 1);
+        uint32_t now = millis();
+        if (chrgNow)
+        {
+            st.chrgSeen = true;
+            st.chrgLastSeenMs = now;
+        }
+        st.chrg = !st.ob && st.chrgSeen && now - st.chrgLastSeenMs < CHRG_OFF_HOLD_MS;
         st.ol = !st.ob && !st.off;
 
         st.timestampMs = millis();
