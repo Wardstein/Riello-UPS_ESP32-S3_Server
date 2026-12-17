@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 // USB host transport for Riello UPS units that use the Cypress HID-to-serial
 // bridge (VID 04B4, PID 5500). Mirrors NUT's drivers/riello_usb.c:

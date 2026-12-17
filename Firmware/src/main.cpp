@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
 // Riello UPS (Cypress USB HID-serial) monitor on ESP32-S3 USB host,
 // exposed to the network as a read-only NUT server (TCP 3493).
 //

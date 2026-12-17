@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
 #include "web_update.h"
 #include <WebServer.h>
 #include <Update.h>

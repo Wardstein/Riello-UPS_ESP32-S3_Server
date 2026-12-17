@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 // Riello GPSER protocol (as used by NUT drivers/riello.c + riello_usb.c).
 // Request frame: STX 0x20 0x22 <C1> <C2> '0' '0' <CRC x4> ETX

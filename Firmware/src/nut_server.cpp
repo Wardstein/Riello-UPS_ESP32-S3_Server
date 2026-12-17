@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
 #include "nut_server.h"
 #include "usb_cypress.h"
 #include <WiFi.h>

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 // Minimal read-only NUT network server (upsd protocol, TCP 3493).
 // Enough for: upsc, upsmon (secondary), and dummy-ups in repeater mode
