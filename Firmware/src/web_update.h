@@ -9,6 +9,7 @@
 
 namespace webupd
 {
-    void begin(const char *password); // empty = no authentication
+    // page builds the HTML for GET / (status page); empty password = no auth
+    void begin(const char *password, String (*page)());
     void handle();                    // call often from loop()
 }

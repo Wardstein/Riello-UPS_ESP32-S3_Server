@@ -30,6 +30,8 @@ Riello UPS ──USB──▶ ESP32-S3 (USB host) ──Wi-Fi/LAN──▶ NUT s
 | NUT network server (read-only, TCP 3493) | working |
 | Firmware update over the network (HTTP upload) | working |
 | USB unplug / replug of the UPS | working |
+| Status page with event log (`http://<esp-ip>/`) | working |
+| Self-recovery watchdog (restarts when stuck) | working; the restart itself not yet triggered on hardware |
 | Tested states: on line (`OL`), on battery (`OB`), charging (`CHRG`) | working |
 | Low battery (`LB`) | not tested on hardware |
 | Wired Ethernet (W5500) | planned |
@@ -161,6 +163,8 @@ Notes for the design:
 | `UPS_MODEL` | `NPW600` | model shown in NUT (the UPS itself reports the code `USC6`) |
 | `UPS_DESC` | | description shown in NUT |
 | `POLL_INTERVAL_MS` | `3000` | how often the UPS status is read |
+| `TIMEZONE` | Central Europe | POSIX time zone string for the event log time stamps |
+| `NTP_SERVER1`, `NTP_SERVER2` | `pool.ntp.org`, `time.cloudflare.com` | fallback time servers, see [Time servers](#time-servers) |
 
 ### Build and first flash (USB)
 
@@ -189,6 +193,56 @@ an invalid file is rejected and the board keeps running the old firmware.
 Alternative: ArduinoOTA via `pio run -e esp32s3-ota -t upload` (set the IP in
 `platformio.ini`). This needs an inbound firewall rule on the PC, because the
 board connects back to it.
+
+### Status page and event log
+
+`http://<esp-ip>/` shows a status page that refreshes every 30 s:
+
+- **UPS:** status, input/output voltage, load, battery voltage, charge, runtime.
+- **Bridge:** uptime, time, reason for the last restart, Wi-Fi address and signal.
+- **NUT clients:** every open connection with address, how long it has been
+  connected, the time since its last request and the number of requests. A NUT
+  server with dummy-ups keeps one connection open and polls every few seconds,
+  so it should always be listed with a last request of a few seconds.
+- **Events:** the last 32 events, newest first: mains power lost/back, battery
+  low, UPS connected/disconnected on USB, UPS not answering, Wi-Fi lost/back,
+  NUT clients connected/disconnected, restarts with their reason, firmware updates.
+  A NUT client is only logged once its connection has been open for a minute, so
+  short queries such as `upsc` don't fill the log.
+
+The event log is kept in the ESP32's RTC memory. It survives restarts, firmware
+updates and watchdog restarts, but not a loss of power to the ESP32. Time stamps
+come from NTP; events from before the clock is set show the time since that
+boot instead.
+
+### Time servers
+
+The ESP32 uses up to three NTP servers, tried in order:
+
+| DHCP offers an NTP server (option 42) | Servers used |
+|---|---|
+| yes | the DHCP server's NTP server, `NTP_SERVER1`, the router |
+| no | `NTP_SERVER1`, `NTP_SERVER2`, the router |
+
+To use your own NTP server, announce it via DHCP option 42; no firmware change
+is needed. The ESP32 reads the option when Wi-Fi connects, so it takes effect
+after the next restart or reconnect (a firmware update restarts it, too). The
+status page shows the servers in use and which one set the clock; the event log
+records both.
+
+### Watchdog
+
+The bridge restarts itself when it gets stuck, so it recovers without a visit
+to the rack:
+
+- the main loop hasn't run for 2 minutes, or
+- no UPS data for 10 minutes, or
+- no Wi-Fi connection for 10 minutes.
+
+After every such restart the limit doubles (10, 20, 40 … up to 320 minutes), so a
+UPS that is unplugged on purpose doesn't cause a restart every 10 minutes. The
+limit drops back to 10 minutes as soon as UPS data arrives with Wi-Fi up. Each
+watchdog restart shows up in the event log with its reason.
 
 ### Serial commands
 
@@ -303,7 +357,7 @@ The protocol handling follows the NUT drivers `riello_usb` and `riello` (see Cre
 
 ## Known limitations
 
-- Read-only NUT server without authentication: anyone on the network can read the UPS data.
+- Read-only NUT server and status page without authentication: anyone on the network can read the UPS data and the event log.
 - No instant commands (battery test, shutdown) yet.
 - Arduino core 3.x is not supported (see Requirements).
 - Battery charge and runtime are estimates on models that don't report them.

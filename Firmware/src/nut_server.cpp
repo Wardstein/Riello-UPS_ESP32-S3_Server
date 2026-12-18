@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "nut_server.h"
 #include "usb_cypress.h"
+#include "eventlog.h"
 #include <WiFi.h>
 #include <vector>
 #include <errno.h>
@@ -14,6 +15,8 @@ namespace nutsrv
     static const int MAX_CLIENTS = 8;
     static const size_t MAX_LINE = 256;
     static const uint32_t IDLE_TIMEOUT_MS = 120000; // drop silent clients after 2 min
+    // Connections open at least this long are logged as events (connect + disconnect).
+    static const uint32_t ANNOUNCE_AFTER_MS = 60000;
 
     struct Client
     {
@@ -21,6 +24,11 @@ namespace nutsrv
         String line;
         uint32_t lastActivity = 0;
         bool loggedIn = false;
+        bool active = false;    // slot holds a connection (until dropClient)
+        bool announced = false; // "connected" event logged (long-lived connection)
+        IPAddress ip;           // kept, the socket forgets it once closed
+        uint32_t since = 0;     // millis() at connect
+        uint32_t requests = 0;
     };
 
     static WiFiServer s_server(PORT);
@@ -201,6 +209,7 @@ namespace nutsrv
 
     static void process(Client &c, const String &line)
     {
+        c.requests++;
         std::vector<String> t = tokenize(line);
         if (t.empty())
             return;
@@ -355,13 +364,50 @@ namespace nutsrv
         return errno == EWOULDBLOCK || errno == EAGAIN; // idle but open
     }
 
+    static String fmtAge(uint32_t s)
+    {
+        char buf[24];
+        if (s >= 86400)
+            snprintf(buf, sizeof(buf), "%lud %luh", s / 86400, s / 3600 % 24);
+        else if (s >= 3600)
+            snprintf(buf, sizeof(buf), "%luh %lum", s / 3600, s / 60 % 60);
+        else
+            snprintf(buf, sizeof(buf), "%lum", s / 60);
+        return buf;
+    }
+
     static void dropClient(Client &c)
     {
+        // Only long-lived connections (NUT server, upsmon) are logged, so
+        // short upsc-style queries don't flood the event log.
+        if (c.active && c.announced)
+            evlog::add("NUT client %s disconnected after %s", c.ip.toString().c_str(),
+                       fmtAge((millis() - c.since) / 1000).c_str());
+        c.active = false;
+        c.announced = false;
         if (c.loggedIn && s_numLogins > 0)
             s_numLogins--;
         c.loggedIn = false;
         c.line = "";
         c.sock.stop();
+    }
+
+    int clients(ClientInfo *out, int max)
+    {
+        int n = 0;
+        uint32_t now = millis();
+        for (auto &c : s_clients)
+        {
+            if (n >= max || !c.active || !sockAlive(c.sock))
+                continue;
+            out[n].ip = c.ip;
+            out[n].connectedS = (now - c.since) / 1000;
+            out[n].idleS = (now - c.lastActivity) / 1000;
+            out[n].requests = c.requests;
+            out[n].loggedIn = c.loggedIn;
+            n++;
+        }
+        return n;
     }
 
     void begin(const char *upsName, const char *model, const char *desc,
@@ -389,7 +435,10 @@ namespace nutsrv
                 {
                     dropClient(c);
                     c.sock = incoming;
-                    c.lastActivity = millis();
+                    c.lastActivity = c.since = millis();
+                    c.ip = incoming.remoteIP();
+                    c.requests = 0;
+                    c.active = true;
                     placed = true;
                     Serial.printf("[NUT] client %s connected\n", incoming.remoteIP().toString().c_str());
                     break;
@@ -429,6 +478,11 @@ namespace nutsrv
                 }
                 else if (c.line.length() < MAX_LINE)
                     c.line += ch;
+            }
+            if (c.active && !c.announced && millis() - c.since >= ANNOUNCE_AFTER_MS)
+            {
+                c.announced = true;
+                evlog::add("NUT client %s connected", c.ip.toString().c_str());
             }
             if (sockAlive(c.sock) && millis() - c.lastActivity > IDLE_TIMEOUT_MS)
             {

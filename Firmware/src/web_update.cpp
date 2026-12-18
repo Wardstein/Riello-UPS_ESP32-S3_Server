@@ -2,6 +2,7 @@
 #include "web_update.h"
 #include <WebServer.h>
 #include <Update.h>
+#include "eventlog.h"
 
 namespace webupd
 {
@@ -9,6 +10,7 @@ namespace webupd
     static String s_password;
     static bool s_rejected = false;
     static size_t s_written = 0;
+    static String (*s_page)() = nullptr;
 
     static bool authorized()
     {
@@ -66,18 +68,18 @@ namespace webupd
             s_web.send(500, "text/plain", "Update FAILED (see serial log)\n");
             return;
         }
+        evlog::add("Firmware update installed (%u bytes), restarting", (unsigned)s_written);
         s_web.send(200, "text/plain", "Update OK, rebooting\n");
         delay(500);
         ESP.restart();
     }
 
-    void begin(const char *password)
+    void begin(const char *password, String (*page)())
     {
         s_password = password ? password : "";
+        s_page = page;
         s_web.on("/", HTTP_GET, []() {
-            s_web.send(200, "text/plain",
-                       "Riello UPS NUT bridge\n"
-                       "Firmware update: POST multipart field 'firmware' to /update\n");
+            s_web.send(200, "text/html; charset=utf-8", s_page ? s_page() : String("Riello UPS NUT bridge"));
         });
         s_web.on("/update", HTTP_POST, onUploadDone, onUpload);
         s_web.begin();

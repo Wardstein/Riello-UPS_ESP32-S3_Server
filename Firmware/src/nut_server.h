@@ -5,6 +5,7 @@
 // (ups.conf: driver = dummy-ups, port = <name>@<esp-ip>).
 
 #include <Arduino.h>
+#include <IPAddress.h>
 #include "riello.h"
 
 namespace nutsrv
@@ -16,4 +17,14 @@ namespace nutsrv
     void begin(const char *upsName, const char *model, const char *desc,
                const riello::Info *info, const riello::Status *status);
     void handle(); // call often from loop()
+
+    struct ClientInfo
+    {
+        IPAddress ip;
+        uint32_t connectedS; // seconds since connect
+        uint32_t idleS;      // seconds since its last request
+        uint32_t requests;
+        bool loggedIn;       // LOGIN sent (upsmon)
+    };
+    int clients(ClientInfo *out, int max); // currently open connections
 }
