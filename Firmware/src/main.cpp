@@ -22,6 +22,7 @@
 #include "watchdog.h"
 #include <time.h>
 #include <esp_sntp.h>
+#include "version.h"
 
 static const char *HOSTNAME = "riello-ups";
 // Time zone for the event log (POSIX TZ string; this one is Central Europe).
@@ -118,6 +119,69 @@ static const char *resetReasonText(esp_reset_reason_t r)
     }
 }
 
+static String fmtDuration(uint32_t s);
+
+static bool upsFresh()
+{
+    return cyp::isReady() && g_status.valid &&
+           millis() - g_status.timestampMs < nutsrv::STALE_AFTER_MS;
+}
+
+// Onboard WS2812 RGB LED: green = all fine, blinking blue = on battery,
+// fast blinking red = battery low, red = no UPS data, yellow = no Wi-Fi.
+static const uint8_t LED_PIN = 48;
+static const uint8_t LED_LEVEL = 12; // 0..255, kept dim for the rack
+
+static void updateLed()
+{
+    static uint32_t last = 0xFFFFFFFF;
+    bool blinkSlow = millis() / 500 % 2, blinkFast = millis() / 150 % 2;
+    uint8_t r = 0, g = 0, b = 0;
+    if (!upsFresh())
+        r = LED_LEVEL;
+    else if (g_status.lb)
+        r = blinkFast ? LED_LEVEL : 0;
+    else if (g_status.ob)
+        b = blinkSlow ? LED_LEVEL : 0;
+    else if (WiFi.status() != WL_CONNECTED)
+        r = g = LED_LEVEL;
+    else
+        g = LED_LEVEL;
+    uint32_t rgb = (uint32_t)r << 16 | g << 8 | b;
+    if (rgb != last) // only send when the colour changes
+    {
+        last = rgb;
+        neopixelWrite(LED_PIN, r, g, b);
+    }
+}
+
+// Outage tracking (since this boot; the event log keeps older ones).
+static bool g_onBattery = false;
+static uint32_t g_obSinceMs = 0;
+static bool g_obPartial = false;       // already on battery at boot/USB connect
+static bool g_haveLastOutage = false;
+static uint32_t g_lastOutageS = 0;
+static uint32_t g_lastOutageEndMs = 0;
+static bool g_lastOutagePartial = false;
+
+static void trackOutage(bool ob, bool firstStatus)
+{
+    if (ob && !g_onBattery)
+    {
+        g_onBattery = true;
+        g_obSinceMs = millis();
+        g_obPartial = firstStatus;
+    }
+    else if (!ob && g_onBattery)
+    {
+        g_onBattery = false;
+        g_lastOutageS = (millis() - g_obSinceMs) / 1000;
+        g_lastOutageEndMs = millis();
+        g_lastOutagePartial = g_obPartial;
+        g_haveLastOutage = true;
+    }
+}
+
 // Status change as a readable event, e.g. "Mains power lost (OL CHRG -> OB)".
 static void logStatusChange(const String &before, const String &now)
 {
@@ -128,7 +192,11 @@ static void logStatusChange(const String &before, const String &now)
     if (has(now, "OB") && !has(before, "OB"))
         what = "Mains power lost";
     else if (has(before, "OB") && !has(now, "OB"))
-        what = "Mains power back";
+    {
+        evlog::add("Mains power back after %s%s (%s -> %s)", g_lastOutagePartial ? "at least " : "",
+                   fmtDuration(g_lastOutageS).c_str(), before.c_str(), now.c_str());
+        return;
+    }
     else if (has(now, "LB") && !has(before, "LB"))
         what = "Battery low";
     else if (has(now, "RB") && !has(before, "RB"))
@@ -203,6 +271,7 @@ static void poll()
         if (g_failStreak >= 3)
             evlog::add("UPS answering again after %lu failed polls", (unsigned long)g_failStreak);
         g_failStreak = 0;
+        trackOutage(g_status.ob, before.length() == 0);
         String now = g_status.nutStatus();
         if (now != before)
         {
@@ -274,8 +343,7 @@ static String statusPage()
 
     char buf[64];
     p += "<h2>UPS</h2><table>";
-    bool fresh = cyp::isReady() && g_status.valid &&
-                 millis() - g_status.timestampMs < nutsrv::STALE_AFTER_MS;
+    bool fresh = upsFresh();
     if (!cyp::isReady())
         addRow(p, "Status", "<span class=\"big\">no UPS on USB</span>");
     else if (!fresh)
@@ -300,6 +368,13 @@ static String statusPage()
         if (s.temperature >= 0)
             addRow(p, "Temperature", String(s.temperature) + " &deg;C");
     }
+    if (g_onBattery)
+        addRow(p, "On battery for", String(g_obPartial ? "at least " : "") +
+                                        fmtDuration((millis() - g_obSinceMs) / 1000));
+    if (g_haveLastOutage)
+        addRow(p, "Last outage", String(g_lastOutagePartial ? "at least " : "") +
+                                     fmtDuration(g_lastOutageS) + ", ended " +
+                                     fmtDuration((millis() - g_lastOutageEndMs) / 1000) + " ago");
     if (g_info.valid)
         addRow(p, "Model code", String(g_info.model) + " <small>firmware " + g_info.version + "</small>");
     p += "</table>";
@@ -319,8 +394,12 @@ static String statusPage()
     snprintf(buf, sizeof(buf), "%s, %d dBm", WiFi.localIP().toString().c_str(), WiFi.RSSI());
     addRow(p, "Wi-Fi", buf);
     addRow(p, "NUT", String("UPS name <code>") + NUT_UPS_NAME + "</code>, port 3493");
-    addRow(p, "Firmware", __DATE__ " " __TIME__);
+    addRow(p, "Firmware", String(FW_VERSION) + " <small>built " __DATE__ " " __TIME__ "</small>");
     p += "</table>";
+    p += "<form method=\"post\" action=\"/restart\" "
+         "onsubmit=\"return confirm('Restart the bridge? NUT has no UPS data for about 15 s.')\">"
+         "<input type=\"hidden\" name=\"token\" value=\"" + webupd::restartToken() + "\">"
+         "<button type=\"submit\">Restart bridge</button></form>";
 
     p += "<h2>NUT clients</h2>";
     nutsrv::ClientInfo cl[8];
@@ -494,7 +573,7 @@ void setup()
     Serial.println("Keys: i=GI s=RS e=RE n=GN p=poll d=dumps v=verbose w=wifi l=line coding");
 
     const char *why = wdog::previousRestart();
-    evlog::add("Started (boot %lu), reason: %s", (unsigned long)evlog::bootCount(),
+    evlog::add("Started (boot %lu, firmware %s), reason: %s", (unsigned long)evlog::bootCount(), FW_VERSION,
                why ? why : resetReasonText(esp_reset_reason()));
 
     if (!cyp::begin())
@@ -511,6 +590,7 @@ void loop()
     handleSerial();
     handleNetwork();
     wdog::check(WiFi.status() == WL_CONNECTED);
+    updateLed();
 
     if (!cyp::isReady())
     {

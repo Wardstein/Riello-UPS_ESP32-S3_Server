@@ -2,6 +2,7 @@
 #include "nut_server.h"
 #include "usb_cypress.h"
 #include "eventlog.h"
+#include "version.h"
 #include <WiFi.h>
 #include <vector>
 #include <errno.h>
@@ -74,7 +75,7 @@ namespace nutsrv
         str("device.part", trim(i.model)); // model code reported by GI
         str("device.type", "ups");
         str("driver.name", "riello-esp32s3");
-        str("driver.version", "0.1");
+        str("driver.version", FW_VERSION);
         str("ups.mfr", "Riello");
         str("ups.model", model);
         str("ups.firmware", trim(i.version));

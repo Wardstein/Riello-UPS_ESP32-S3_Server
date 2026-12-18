@@ -11,6 +11,9 @@ namespace webupd
     static bool s_rejected = false;
     static size_t s_written = 0;
     static String (*s_page)() = nullptr;
+    static String s_restartToken;
+
+    const String &restartToken() { return s_restartToken; }
 
     static bool authorized()
     {
@@ -82,6 +85,29 @@ namespace webupd
             s_web.send(200, "text/html; charset=utf-8", s_page ? s_page() : String("Riello UPS NUT bridge"));
         });
         s_web.on("/update", HTTP_POST, onUploadDone, onUpload);
+        // Restart button on the status page (POST, so link previews can't trigger it).
+        // The form carries a random token that changes at every start: a bare
+        // POST, an old browser tab, or another website can't restart the bridge.
+        char token[17];
+        snprintf(token, sizeof(token), "%08lx%08lx", (unsigned long)esp_random(), (unsigned long)esp_random());
+        s_restartToken = token;
+        s_web.on("/restart", HTTP_POST, []() {
+            if (s_web.arg("token") != s_restartToken)
+            {
+                s_web.send(403, "text/plain; charset=utf-8",
+                           "Restart refused: invalid or outdated token. Reload the status page and try again.\n");
+                return;
+            }
+            evlog::add("Restart requested on the status page from %s",
+                       s_web.client().remoteIP().toString().c_str());
+            s_web.send(200, "text/html; charset=utf-8",
+                       "<!DOCTYPE html><html><head><meta charset=\"utf-8\">"
+                       "<meta http-equiv=\"refresh\" content=\"20;url=/\"></head>"
+                       "<body style=\"font-family:system-ui,sans-serif;margin:1.5em\">"
+                       "<p>Restarting. This page reloads in 20 s.</p></body></html>");
+            delay(500);
+            ESP.restart();
+        });
         s_web.begin();
     }
 

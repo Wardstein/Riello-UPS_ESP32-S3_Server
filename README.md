@@ -32,6 +32,8 @@ Riello UPS ──USB──▶ ESP32-S3 (USB host) ──Wi-Fi/LAN──▶ NUT s
 | USB unplug / replug of the UPS | working |
 | Status page with event log (`http://<esp-ip>/`) | working |
 | Self-recovery watchdog (restarts when stuck) | working; the restart itself not yet triggered on hardware |
+| Outage duration in the event log and on the status page | built, not yet seen with a real outage |
+| Status LED (WS2812 on GPIO48) | built, not yet checked on the board |
 | Tested states: on line (`OL`), on battery (`OB`), charging (`CHRG`) | working |
 | Low battery (`LB`) | not tested on hardware |
 | Wired Ethernet (W5500) | planned |
@@ -198,8 +200,16 @@ board connects back to it.
 
 `http://<esp-ip>/` shows a status page that refreshes every 30 s:
 
-- **UPS:** status, input/output voltage, load, battery voltage, charge, runtime.
-- **Bridge:** uptime, time, reason for the last restart, Wi-Fi address and signal.
+- **UPS:** status, input/output voltage, load, battery voltage, charge, runtime;
+  how long it has been on battery, and the duration of the last outage.
+- **Bridge:** uptime, time, reason for the last restart, Wi-Fi address and
+  signal, firmware version (the git commit it was built from; `-dirty` means
+  built with uncommitted changes). NUT reports the same as `driver.version`.
+- **Restart bridge** button: restarts the ESP32 after a confirmation dialog. It
+  has no password on purpose; the worst it can do is a short gap in the NUT data.
+  The form carries a random token that changes at every start, so a plain POST
+  to `/restart`, an old browser tab or another website can't trigger a restart;
+  the page has to be loaded first.
 - **NUT clients:** every open connection with address, how long it has been
   connected, the time since its last request and the number of requests. A NUT
   server with dummy-ups keeps one connection open and polls every few seconds,
@@ -243,6 +253,21 @@ After every such restart the limit doubles (10, 20, 40 … up to 320 minutes), s
 UPS that is unplugged on purpose doesn't cause a restart every 10 minutes. The
 limit drops back to 10 minutes as soon as UPS data arrives with Wi-Fi up. Each
 watchdog restart shows up in the event log with its reason.
+
+### Status LED
+
+The DevKitC's RGB LED (WS2812 on GPIO48) shows the state at a glance:
+
+| LED | Meaning |
+|---|---|
+| green | everything fine |
+| blue, blinking | on battery |
+| red, blinking fast | battery low |
+| red | no UPS data (UPS not connected or not answering) |
+| yellow | no Wi-Fi |
+
+The brightness is kept low (`LED_LEVEL` in `main.cpp`). Some board revisions
+have the LED on GPIO38 instead; change `LED_PIN` if it stays dark.
 
 ### Serial commands
 
