@@ -33,7 +33,7 @@ Riello UPS ──USB──▶ ESP32-S3 (USB host) ──Wi-Fi/LAN──▶ NUT s
 | Status page with event log (`http://<esp-ip>/`) | working |
 | Self-recovery watchdog (restarts when stuck) | working; the restart itself not yet triggered on hardware |
 | Outage duration in the event log and on the status page | built, not yet seen with a real outage |
-| Status LED (WS2812 on GPIO48) | built, not yet checked on the board |
+| Status LED (WS2812 on GPIO48) | working |
 | Tested states: on line (`OL`), on battery (`OB`), charging (`CHRG`) | working |
 | Low battery (`LB`) | not tested on hardware |
 | Wired Ethernet (W5500) with Wi-Fi fallback | working (tested: no module, module without cable, cable plugged in later) |
