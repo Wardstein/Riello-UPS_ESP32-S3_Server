@@ -31,7 +31,7 @@ Riello UPS ──USB──▶ ESP32-S3 (USB host) ──Wi-Fi/LAN──▶ NUT s
 | Firmware update over the network (HTTP upload) | working |
 | USB unplug / replug of the UPS | working |
 | Status page with event log (`http://<esp-ip>/`) | working |
-| Self-recovery watchdog (restarts when stuck) | working; the restart itself not yet triggered on hardware |
+| Self-recovery watchdog (restarts when stuck) | working (restart tested with the UPS unplugged) |
 | Outage duration in the event log and on the status page | working |
 | Status LED (WS2812 on GPIO48) | working |
 | Tested states: on line (`OL`), on battery (`OB`), charging (`CHRG`) | working |
