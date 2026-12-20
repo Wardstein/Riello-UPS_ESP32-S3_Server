@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "eventlog.h"
 #include <esp_attr.h>
+#include <Preferences.h>
 #include <time.h>
 
 namespace evlog
@@ -23,9 +24,18 @@ namespace evlog
         uint32_t sum;
     };
 
-    // Change the magic when the layout changes, so an old buffer is discarded.
+    // Change the magic (RTC) and NVS_VERSION (flash) when the layout changes,
+    // so an old log is discarded instead of misread.
     static const uint32_t MAGIC = 0x45564C32; // "EVL2"
+    static const uint32_t NVS_VERSION = 2;
     RTC_NOINIT_ATTR static Log r_log;
+
+    struct Meta
+    {
+        uint32_t version, boots, head, count;
+    };
+    static Preferences s_nvs;
+    static bool s_nvsOk = false;
 
     static uint32_t checksum()
     {
@@ -36,16 +46,66 @@ namespace evlog
         return s;
     }
 
+    // ---- flash copy (one NVS entry per event slot plus "meta") ----
+
+    static void saveMeta()
+    {
+        if (!s_nvsOk)
+            return;
+        Meta m = {NVS_VERSION, r_log.boots, r_log.head, r_log.count};
+        s_nvs.putBytes("meta", &m, sizeof(m));
+    }
+
+    static void saveEvent(uint32_t slot)
+    {
+        if (!s_nvsOk)
+            return;
+        char key[6];
+        snprintf(key, sizeof(key), "e%lu", (unsigned long)slot);
+        s_nvs.putBytes(key, &r_log.ev[slot], sizeof(Event));
+    }
+
+    static bool loadFromFlash()
+    {
+        Meta m;
+        if (!s_nvsOk || s_nvs.getBytes("meta", &m, sizeof(m)) != sizeof(m) ||
+            m.version != NVS_VERSION || m.head >= MAX_EVENTS || m.count > MAX_EVENTS)
+            return false;
+        r_log.boots = m.boots;
+        r_log.head = m.head;
+        r_log.count = m.count;
+        for (uint32_t i = 0; i < MAX_EVENTS; i++)
+        {
+            char key[6];
+            snprintf(key, sizeof(key), "e%lu", (unsigned long)i);
+            s_nvs.getBytes(key, &r_log.ev[i], sizeof(Event));
+        }
+        return true;
+    }
+
+    // ----
+
     void begin()
     {
-        if (r_log.magic != MAGIC || r_log.head >= MAX_EVENTS ||
-            r_log.count > MAX_EVENTS || r_log.sum != checksum())
+        s_nvsOk = s_nvs.begin("evlog", false);
+        bool rtcOk = r_log.magic == MAGIC && r_log.head < MAX_EVENTS &&
+                     r_log.count <= MAX_EVENTS && r_log.sum == checksum();
+        if (!rtcOk)
         {
+            // Power-on: RTC memory is empty, take the log from flash.
             memset(&r_log, 0, sizeof(r_log));
             r_log.magic = MAGIC;
+            loadFromFlash();
+        }
+        else if (s_nvsOk && s_nvs.getBytesLength("meta") == 0)
+        {
+            // First start of a firmware with flash storage: keep the RTC log.
+            for (uint32_t i = 0; i < MAX_EVENTS; i++)
+                saveEvent(i);
         }
         r_log.boots++;
         r_log.sum = checksum();
+        saveMeta();
     }
 
     uint32_t bootCount() { return r_log.boots; }
@@ -59,15 +119,22 @@ namespace evlog
             return;
         uint32_t now = time(nullptr);
         uint32_t upNow = millis() / 1000;
-        for (auto &e : r_log.ev)
+        for (uint32_t i = 0; i < MAX_EVENTS; i++)
+        {
+            Event &e = r_log.ev[i];
             if (!e.epoch && e.boot == r_log.boots && e.uptimeS <= upNow)
+            {
                 e.epoch = now - (upNow - e.uptimeS);
+                saveEvent(i);
+            }
+        }
     }
 
     void add(const char *fmt, ...)
     {
         backfillTimes();
-        Event &e = r_log.ev[r_log.head];
+        uint32_t slot = r_log.head;
+        Event &e = r_log.ev[slot];
         e.epoch = timeValid() ? (uint32_t)time(nullptr) : 0;
         e.uptimeS = millis() / 1000;
         e.boot = (uint16_t)r_log.boots;
@@ -79,6 +146,8 @@ namespace evlog
         if (r_log.count < MAX_EVENTS)
             r_log.count++;
         r_log.sum = checksum();
+        saveEvent(slot);
+        saveMeta();
         Serial.printf("[EVT] %s\n", e.text);
     }
 

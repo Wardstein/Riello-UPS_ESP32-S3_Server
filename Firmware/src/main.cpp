@@ -20,11 +20,12 @@
 #include "web_update.h"
 #include "eventlog.h"
 #include "watchdog.h"
+#include "net.h"
 #include <time.h>
 #include <esp_sntp.h>
 #include "version.h"
 
-static const char *HOSTNAME = "riello-ups";
+static const char *HOSTNAME = "riello-ups-esp32";
 // Time zone for the event log (POSIX TZ string; this one is Central Europe).
 static const char *TIMEZONE = "CET-1CEST,M3.5.0,M10.5.0/3";
 // Time servers (at most 3 are used): an NTP server from DHCP (option 42) comes
@@ -42,7 +43,7 @@ static riello::Info g_info;
 static riello::Status g_status;
 static bool g_polling = true;
 static bool g_verbose = false;
-static bool g_wifiWasUp = false;
+static net::Iface g_netWas = net::NONE;
 static uint32_t g_seenAttach = 0;
 static uint32_t g_lastPoll = 0;
 static uint32_t g_okCount = 0, g_errCount = 0;
@@ -92,7 +93,7 @@ static void ntpStart()
     bool fromDhcp = d && !ip_addr_isany(d);
     String dhcpServer = fromDhcp ? String(ipaddr_ntoa(d)) : String();
     sntp_servermode_dhcp(0); // DHCP renewals must not replace the list below
-    String gw = WiFi.gatewayIP().toString();
+    String gw = net::gatewayIP().toString();
     s[0] = fromDhcp ? dhcpServer : String(NTP_SERVER1);
     s[1] = fromDhcp ? String(NTP_SERVER1) : String(NTP_SERVER2);
     s[2] = gw;
@@ -143,7 +144,7 @@ static void updateLed()
         r = blinkFast ? LED_LEVEL : 0;
     else if (g_status.ob)
         b = blinkSlow ? LED_LEVEL : 0;
-    else if (WiFi.status() != WL_CONNECTED)
+    else if (!net::up())
         r = g = LED_LEVEL;
     else
         g = LED_LEVEL;
@@ -267,7 +268,7 @@ static void poll()
     if (r == riello::OK)
     {
         g_okCount++;
-        wdog::upsOk(WiFi.status() == WL_CONNECTED);
+        wdog::upsOk(net::up());
         if (g_failStreak >= 3)
             evlog::add("UPS answering again after %lu failed polls", (unsigned long)g_failStreak);
         g_failStreak = 0;
@@ -391,8 +392,9 @@ static String statusPage()
     }
     addRow(p, "Time servers", g_ntpServers.length() ? g_ntpServers : String("-"));
     addRow(p, "Last restart", resetReasonText(esp_reset_reason()));
-    snprintf(buf, sizeof(buf), "%s, %d dBm", WiFi.localIP().toString().c_str(), WiFi.RSSI());
-    addRow(p, "Wi-Fi", buf);
+    addRow(p, "Network", net::describe());
+    addRow(p, "Ethernet module", net::ethPresent() ? "W5500, MAC " + net::ethMac()
+                                                   : String("not found (using Wi-Fi)"));
     addRow(p, "NUT", String("UPS name <code>") + NUT_UPS_NAME + "</code>, port 3493");
     addRow(p, "Firmware", String(FW_VERSION) + " <small>built " __DATE__ " " __TIME__ "</small>");
     p += "</table>";
@@ -430,29 +432,20 @@ static String statusPage()
 
     p += "<h2>Events</h2><table>";
     p += evlog::htmlRows();
-    p += "</table><p><small>Newest first. Kept across restarts, cleared by a power loss.</small></p>";
+    p += "</table><p><small>Newest first. Stored in flash: kept across restarts and power loss.</small></p>";
     p += "</body></html>";
     return p;
 }
 
-static void printWifi()
+static void printNetwork()
 {
-    if (WiFi.status() == WL_CONNECTED)
-        Serial.printf("[WiFi] connected to '%s', IP %s, RSSI %d dBm, host %s.local\n",
-                      WiFi.SSID().c_str(), WiFi.localIP().toString().c_str(),
-                      WiFi.RSSI(), HOSTNAME);
-    else
-        Serial.printf("[WiFi] not connected (status %d)\n", WiFi.status());
+    Serial.printf("[NET] %s, host %s.local\n", net::describe().c_str(), HOSTNAME);
 }
 
 static void setupNetwork()
 {
-    WiFi.mode(WIFI_STA);
-    WiFi.setHostname(HOSTNAME);
-    WiFi.setAutoReconnect(true);
-    ntpPrepare();
-    WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
-    Serial.printf("[WiFi] connecting to '%s'...\n", WIFI_SSID);
+    // Ethernet if a W5500 is connected, Wi-Fi otherwise (see net.h).
+    net::begin(HOSTNAME, WIFI_SSID, WIFI_PASSWORD, ntpPrepare);
 
     ArduinoOTA.setHostname(HOSTNAME);
     if (strlen(OTA_PASSWORD))
@@ -467,27 +460,33 @@ static void setupNetwork()
 
 static void handleNetwork()
 {
-    bool up = WiFi.status() == WL_CONNECTED;
-    if (up && !g_wifiWasUp)
+    net::handle();
+    net::Iface now = net::iface();
+    bool up = now != net::NONE;
+    if (now != g_netWas)
     {
-        printWifi();
-        evlog::add("Wi-Fi connected, IP %s, %d dBm, AP %s ch %d",
-                   WiFi.localIP().toString().c_str(), WiFi.RSSI(),
-                   WiFi.BSSIDstr().c_str(), WiFi.channel());
-        ntpStart();
-        MDNS.end();
-        if (MDNS.begin(HOSTNAME))
-            MDNS.addService("nut", "tcp", 3493);
-        ArduinoOTA.begin();
-        Serial.printf("[NUT] serving UPS '%s' on %s:3493\n",
-                      NUT_UPS_NAME, WiFi.localIP().toString().c_str());
+        if (up)
+        {
+            printNetwork();
+            evlog::add("Network up: %s", net::describe().c_str());
+            // From offline: DHCP just ran, take its NTP server. On a switch
+            // between Wi-Fi and Ethernet the running NTP setup is kept.
+            if (g_netWas == net::NONE)
+                ntpStart();
+            MDNS.end();
+            if (MDNS.begin(HOSTNAME))
+                MDNS.addService("nut", "tcp", 3493);
+            ArduinoOTA.begin();
+            Serial.printf("[NUT] serving UPS '%s' on %s:3493\n",
+                          NUT_UPS_NAME, net::localIP().toString().c_str());
+        }
+        else
+        {
+            evlog::add("Network connection lost");
+            ntpPrepare();
+        }
+        g_netWas = now;
     }
-    else if (!up && g_wifiWasUp)
-    {
-        evlog::add("Wi-Fi connection lost, reconnecting");
-        ntpPrepare();
-    }
-    g_wifiWasUp = up;
 
     if (g_ntpSynced)
     {
@@ -538,7 +537,7 @@ static void handleSerial()
             g_verbose = !g_verbose;
             Serial.printf("Status print per poll %s\n", g_verbose ? "ON" : "OFF");
             break;
-        case 'w': printWifi(); break;
+        case 'w': printNetwork(); break;
         case 'e': rawCommand('R', 'E'); break;
         case 'n':
             Serial.printf("GN: %s\n", riello::resultName(riello::readNominal(g_info)));
@@ -589,7 +588,7 @@ void loop()
     wdog::loopAlive();
     handleSerial();
     handleNetwork();
-    wdog::check(WiFi.status() == WL_CONNECTED);
+    wdog::check(net::up());
     updateLed();
 
     if (!cyp::isReady())

@@ -5,7 +5,7 @@ network as a [Network UPS Tools (NUT)](https://networkupstools.org/) server.
 
 The UPS sits in a rack far away from the NUT server. Instead of running a long
 USB cable, the ESP32-S3 acts as a USB host next to the UPS, reads its status and
-answers NUT queries over Wi-Fi (Ethernet via a W5500 module is planned).
+answers NUT queries over Wi-Fi, or over Ethernet with a W5500 module.
 The NUT server then sees the UPS like a local one.
 
 ```
@@ -36,7 +36,8 @@ Riello UPS ──USB──▶ ESP32-S3 (USB host) ──Wi-Fi/LAN──▶ NUT s
 | Status LED (WS2812 on GPIO48) | built, not yet checked on the board |
 | Tested states: on line (`OL`), on battery (`OB`), charging (`CHRG`) | working |
 | Low battery (`LB`) | not tested on hardware |
-| Wired Ethernet (W5500) | planned |
+| Wired Ethernet (W5500) with Wi-Fi fallback | working (tested: no module, module without cable, cable plugged in later) |
+| Event log kept across a power loss (flash) | working |
 | 3D-printed housing (CAD) | planned |
 
 Tested with a **Riello NPW600** (NetPower 600 VA / 360 W). Other Riello models with
@@ -72,7 +73,7 @@ CAD/                 3D-printed housing, model of the W5500 board for fitting
 | Riello UPS with USB port | tested: NPW600 |
 | USB-C to USB-B cable | UPS (USB-B) ↔ the board's native **USB** port (USB-C, GPIO19/20) |
 | 5 V / 1 A USB wall power supply | into the board's **UART** port (USB-C) |
-| W5500 SPI Ethernet module | common blue "W5500 Ethernet Shield" module, planned, see below |
+| W5500 SPI Ethernet module (optional) | common blue "W5500 Ethernet Shield" module, see below |
 | 3D-printed housing | planned, see below |
 
 ### Wiring
@@ -87,7 +88,7 @@ The board's two USB-C ports have fixed roles:
   normal operation. For the first flash and the serial log (115200 baud), connect
   a PC here instead.
 
-### Planned: W5500 Ethernet module
+### W5500 Ethernet module (optional)
 
 The ESP32-S3 has no built-in Ethernet controller, so a W5500 SPI module is used:
 the common blue W5500 Ethernet shield or module or PCB sold by many Chinese shops.
@@ -98,19 +99,23 @@ It has a WIZnet W5500 with a RJ45 jack, an AMS1117-3.3 voltage regulator, a powe
 header (2.54 mm pitch). It is a ready-made module, not a custom PCB; its dimensions
 are needed for the housing, so a model of it goes into `CAD/` as well.
 
-Planned wiring (avoids the USB pins, the PSRAM pins 35–37, the strapping pins
-0/3/45/46 and the UART pins 43/44):
+Wiring (avoids the USB pins, the PSRAM pins 35–37, the strapping pins
+0/3/45/46 and the UART pins 43/44; the pins are set in `Firmware/src/net.h`):
 
 | W5500 module | ESP32-S3-DevKitC-1 |
 |---|---|
-| SCLK | GPIO 12 |
-| MOSI | GPIO 11 |
-| MISO | GPIO 13 |
-| CS (SCS) | GPIO 10 |
-| INT | GPIO 9 |
-| RST | GPIO 14 |
+| MISO | GPIO 4 |
+| MOSI | GPIO 5 |
+| CS (SCS) | GPIO 6 |
+| SCLK | GPIO 7 |
+| RST | GPIO 15 |
+| INT | GPIO 16 |
 | 5V | 5V |
 | GND | GND |
+
+GPIO 4–7, 15 and 16 sit in one row at the top end of the left header (next to
+3V3/RST); 5V and GND are at the bottom end of the same header. GPIO 15/16 are
+only used for an optional 32 kHz crystal, which the DevKitC doesn't have.
 
 Power the module from the DevKitC's **5V** pin: its own AMS1117 regulator then
 makes the 3.3 V, and the DevKitC's 3.3 V regulator doesn't have to supply the
@@ -118,9 +123,21 @@ module's ~150 mA. The signal lines are 3.3 V either way. The pin order of the
 2×5 header differs between batches of these modules, so wire by the labels
 printed on the module's PCB, not by position.
 
-The firmware does not support Ethernet yet. The plan is to use the W5500 driver
-built into ESP-IDF 4.4 (the base of Arduino core 2), so the NUT server, mDNS and the
-update page work over Ethernet the same way as over Wi-Fi.
+The firmware uses the W5500 driver built into ESP-IDF 4.4 (the base of Arduino
+core 2), so the NUT server, mDNS, the status page and updates work over Ethernet
+the same way as over Wi-Fi:
+
+- **No module connected:** Wi-Fi, as without Ethernet support. At start the
+  firmware reads the W5500's version register; no answer means no module.
+- **Module connected:** Ethernet. If Ethernet has no IP address for 60 s
+  (cable unplugged, switch off), Wi-Fi starts as a fallback; once Ethernet has
+  an address again, Wi-Fi is switched off. Only one interface is active at a time.
+- **Safety net:** after 3 crashes in a row the firmware skips Ethernet and uses
+  Wi-Fi only, so a faulty module can't lock the bridge out of the network.
+
+Ethernet has its own MAC address (shown on the status page), so DHCP gives it a
+different IP address than Wi-Fi. Reserve an address for it in your DHCP server
+and point NUT at that, or use the hostname `riello-ups-esp32.local`.
 
 > **TODO:** add a photo or drawing of the finished wiring.
 
@@ -160,7 +177,7 @@ Notes for the design:
 
 | Constant | Default | Meaning |
 |---|---|---|
-| `HOSTNAME` | `riello-ups` | Wi-Fi hostname and mDNS name (`riello-ups.local`) |
+| `HOSTNAME` | `riello-ups-esp32` | hostname for DHCP (Wi-Fi and Ethernet) and mDNS (`riello-ups-esp32.local`) |
 | `NUT_UPS_NAME` | `riello` | UPS name in the NUT protocol |
 | `UPS_MODEL` | `NPW600` | model shown in NUT (the UPS itself reports the code `USC6`) |
 | `UPS_DESC` | | description shown in NUT |
@@ -220,8 +237,10 @@ board connects back to it.
   A NUT client is only logged once its connection has been open for a minute, so
   short queries such as `upsc` don't fill the log.
 
-The event log is kept in the ESP32's RTC memory. It survives restarts, firmware
-updates and watchdog restarts, but not a loss of power to the ESP32. Time stamps
+The event log is stored in flash (NVS) and survives restarts, firmware updates
+and a loss of power to the ESP32. If the ESP32 is powered from the UPS, the log
+therefore still shows what happened when the UPS ran empty. Each event is
+written once (about 100 bytes), so flash wear is negligible. Time stamps
 come from NTP; events from before the clock is set show the time since that
 boot instead.
 
