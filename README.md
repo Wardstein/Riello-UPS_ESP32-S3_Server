@@ -38,7 +38,7 @@ Riello UPS ──USB──▶ ESP32-S3 (USB host) ──Wi-Fi/LAN──▶ NUT s
 | Low battery (`LB`) | not tested on hardware |
 | Wired Ethernet (W5500) with Wi-Fi fallback | working (tested: no module, module without cable, cable plugged in later) |
 | Event log kept across a power loss (flash) | working |
-| 3D-printed housing (CAD) | planned |
+| 3D-printed housing (CAD) | done, printed and in use |
 
 Tested with a **Riello NPW600** (NetPower 600 VA / 360 W). Other Riello models with
 the same USB interface (Cypress USB-to-serial bridge, VID `04B4` PID `5500`) and the
@@ -52,15 +52,22 @@ Firmware/            PlatformIO project (Arduino framework), GPL-2.0-or-later
     secrets.example.h  template for Wi-Fi and OTA credentials
     secrets.h          your credentials (git-ignored, create from the template)
   src/
-    main.cpp         setup, polling loop, Wi-Fi, mDNS, serial commands
+    main.cpp         setup, polling loop, status page, LED, NTP, serial commands
+    net.*            network: W5500 Ethernet with Wi-Fi fallback
     usb_cypress.*    USB host transport for the Cypress HID-serial bridge
     riello.*         Riello GPSER protocol: commands, checksums, decoding
     nut_server.*     minimal read-only NUT server (upsd protocol subset)
-    web_update.*     firmware upload over HTTP
+    web_update.*     status page server, firmware upload, restart over HTTP
+    eventlog.*       event log (RTC memory + flash)
+    watchdog.*       self-recovery restarts
+    version.h        firmware version from git
+  scripts/version.py puts the git commit into the build
   archive/           first test sketch (not built)
 docs/images/         pictures used in this README
-CAD/                 3D-printed housing, model of the W5500 board for fitting
-                     (planned), CERN-OHL-W-2.0
+CAD/                 3D-printed housing (FreeCAD source, STL, print files),
+                     CERN-OHL-W-2.0
+  3rdParty/          downloaded models of the DevKitC, W5500 module and pin
+                     headers, used for fitting; their own licenses
 ```
 
 ## Hardware
@@ -74,7 +81,7 @@ CAD/                 3D-printed housing, model of the W5500 board for fitting
 | USB-C to USB-B cable | UPS (USB-B) ↔ the board's native **USB** port (USB-C, GPIO19/20) |
 | 5 V / 1 A USB wall power supply | into the board's **UART** port (USB-C) |
 | W5500 SPI Ethernet module (optional) | common blue "W5500 Ethernet Shield" module, see below |
-| 3D-printed housing | planned, see below |
+| 3D-printed housing | see below |
 
 ### Wiring
 
@@ -97,7 +104,7 @@ the common blue W5500 Ethernet shield or module or PCB sold by many Chinese shop
 
 It has a WIZnet W5500 with a RJ45 jack, an AMS1117-3.3 voltage regulator, a power LED and a 2×5 pin
 header (2.54 mm pitch). It is a ready-made module, not a custom PCB; its dimensions
-are needed for the housing, so a model of it goes into `CAD/` as well.
+are needed for the housing, so a model of it is in `CAD/3rdParty/`.
 
 Wiring (avoids the USB pins, the PSRAM pins 35–37, the strapping pins
 0/3/45/46 and the UART pins 43/44; the pins are set in `Firmware/src/net.h`):
@@ -139,23 +146,25 @@ Ethernet has its own MAC address (shown on the status page), so DHCP gives it a
 different IP address than Wi-Fi. Reserve an address for it in your DHCP server
 and point NUT at that, or use the hostname `riello-ups-esp32.local`.
 
-> **TODO:** add a photo or drawing of the finished wiring.
+### 3D-printed housing
 
-### Planned: 3D-printed housing
+<img src="docs/images/Finished_Module.jpg" alt="Finished bridge in its 3D-printed housing, with the two USB-C ports and the RJ45 jack" width="500">
 
-The housing will be 3D-printed and hold the DevKitC and the W5500 module.
+A two-part housing (bottom and top) holds the DevKitC and the W5500 module, with
+openings for both USB-C ports of the DevKitC (UPS cable on **USB**, power supply
+on **UART**) and the W5500's RJ45 jack.
 
-> **TODO:** add to `CAD/`: the housing source files, print-ready exports
-> (STL/3MF, plus STEP), the W5500 module model used for fitting, and print
-> notes (material, layer height, supports, screws or inserts).
+| File in `CAD/` | Content |
+|---|---|
+| `Assembly with Housing.FCStd` | FreeCAD source: housing with the board models |
+| `Assembly-BottomPart.stl`, `Assembly-TopPart.stl` | the two parts for any slicer |
+| `PrusaMK4_Assembly-Parts.3mf` | PrusaSlicer project with both parts |
+| `Assembly_0.4n_0.2mm_PLA_MK4IS_1h10m.bgcode` | ready to print on a Prusa MK4 with input shaper (0.4 mm nozzle, 0.2 mm layers, PLA, about 1 h 10 min) |
+| `3rdParty/` | downloaded models of the DevKitC, W5500 module and pin headers, used for fitting |
 
-Notes for the design:
-
-- Openings for both USB-C ports of the DevKitC (UPS cable on **USB**, power supply
-  on **UART**) and for the W5500's RJ45 jack.
-- Wi-Fi does not work reliably inside a closed metal rack enclosure. A plastic
-  housing is fine, but until Ethernet is in place the board (or at least its
-  antenna end) has to sit outside the metal enclosure.
+Wi-Fi does not work reliably inside a closed metal rack enclosure. With
+Ethernet that doesn't matter; if the bridge runs on Wi-Fi, the housing (or at
+least the antenna end of the DevKitC) has to sit outside the metal enclosure.
 
 ## Firmware
 
@@ -428,5 +437,5 @@ The firmware is under the GPL because its protocol handling follows the
 GPL-licensed NUT drivers. Each firmware source file carries an
 `SPDX-License-Identifier` header.
 
-Third-party CAD models (for example a downloaded model of the W5500 module) keep
-their own licenses; note the source and license next to such files in `CAD/`.
+Third-party CAD models in `CAD/3rdParty/` (downloaded from GrabCAD) keep
+their own licenses and are not covered by the CERN-OHL-W; their sources are in the `.url` files next to them.
